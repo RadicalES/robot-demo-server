@@ -32,6 +32,14 @@ const PORT = Number(process.env.PORT || 8099)
 
 app.use(express.json({ limit: '256kb' }))
 
+// TRACE=1 prints every request. A terminal that is misbehaving is usually
+// sending something other than what its code appears to send.
+app.use((req, res, next) => {
+  if (process.env.TRACE && req.method === 'POST')
+    console.log(`  <- ${req.path} ${JSON.stringify(req.body)}`)
+  next()
+})
+
 // The terminal is on another machine, so the browser will ask first.
 app.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*')
@@ -219,6 +227,7 @@ app.post('/api/v1/transact/label/', (req, res) => {
 // intake - so it is an OK carrying `printed: false` and a reason.
 let bins = 0
 const shifts = new Map()
+const replies = new Map()
 const run = { reference: 'RUN-001', grower: 'Zephyr Farms', tips: 0, intake_kg: 0 }
 
 // Set to make the spooler fail, for seeing the warning an operator gets:
@@ -226,8 +235,22 @@ const run = { reference: 'RUN-001', grower: 'Zephyr Farms', tips: 0, intake_kg: 
 const BIN_PRINTER = process.env.NO_BIN_PRINTER ? null : 'CTN-BIN-A'
 
 app.post('/api/v1/transact/intake/', (req, res) => {
-  const { barcode, weight, new_label: newLabel, terminal } = req.body || {}
-  const station = terminal || 'unknown'
+  if (process.env.TRACE) console.log('  <- ' + JSON.stringify(req.body))
+  const { barcode, weight, new_label: newLabel } = req.body || {}
+  // The app names itself `station`; TRANSACT-API also allows `terminal`. A
+  // server that reads only one of them logs every tip as 'unknown', which is
+  // where an afternoon goes when the counts look wrong.
+  const station = req.body?.station || req.body?.terminal || 'unknown'
+
+  // Idempotency, because the app sends an id per press and keeps it across
+  // retries. Replaying the stored answer is the whole point: a tip point on a
+  // flaky link would otherwise count one bin three times, and the run's intake
+  // is what the packhouse gets paid on.
+  const txn = req.body?.transactionId || req.body?.transaction_id || req.body?.txn
+  if (txn && replies.has(txn)) {
+    console.log(`intake  ${station}  replayed ${txn.slice(0, 8)}`)
+    return slow(res, replies.get(txn))
+  }
 
   if (!barcode && !newLabel) {
     return slow(res, {
@@ -275,6 +298,7 @@ app.post('/api/v1/transact/intake/', (req, res) => {
           detail: 'no printer assigned to this location' }
   }
 
+  if (txn) replies.set(txn, answer)
   captured.push({ kind: 'intake', bin: id, mass, printed: answer.label?.printed })
   console.log(`intake  ${station}  ${id}${mass ? '  ' + mass + ' kg' : '  (counted)'}` +
     (answer.label ? (answer.label.printed ? '  label spooled' : '  LABEL NOT PRINTED') : ''))
