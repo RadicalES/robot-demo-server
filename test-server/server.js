@@ -204,6 +204,83 @@ app.post('/api/v1/transact/label/', (req, res) => {
   slow(res, { status: 'OK', message: `Printed ${label}`, label })
 })
 
+// A BINTIP terminal stands at the infeed and tips bins into the line. It never
+// names a run - it feeds whatever run is open on its line, which is why the run
+// block below is the server's to state and not the terminal's to ask for.
+//
+// Two bins arrive here. One already carries an id and is scanned; the other has
+// nothing on it, and `new_label` mints one and spools a bin label to the
+// printer at this station's point. The station does not print - so `printed`
+// is the server's report of what its own spooler did, not a request.
+//
+// The bin is created either way. A tip that could not be labelled is still a
+// tip: the fruit went into the line. Answering FAILURE there would teach an
+// operator to re-tip a bin that is already in the run, which double-counts the
+// intake - so it is an OK carrying `printed: false` and a reason.
+let bins = 0
+const shifts = new Map()
+const run = { reference: 'RUN-001', grower: 'Zephyr Farms', tips: 0, intake_kg: 0 }
+
+// Set to make the spooler fail, for seeing the warning an operator gets:
+//   NO_BIN_PRINTER=1 npm run server
+const BIN_PRINTER = process.env.NO_BIN_PRINTER ? null : 'CTN-BIN-A'
+
+app.post('/api/v1/transact/intake/', (req, res) => {
+  const { barcode, weight, new_label: newLabel, terminal } = req.body || {}
+  const station = terminal || 'unknown'
+
+  if (!barcode && !newLabel) {
+    return slow(res, {
+      status: 'OPERATOR_INPUT',
+      outcome: 'no_bin',
+      message: 'Scan the bin, or ask for a new bin label',
+    })
+  }
+
+  const mass = typeof weight === 'number' && weight > 0 ? weight : null
+  const id = barcode || `BIN-${String(++bins).padStart(7, '0')}`
+
+  run.tips += 1
+  run.intake_kg = Math.round((run.intake_kg + (mass || 0)) * 100) / 100
+
+  // The shift block is per terminal, not per session: a tip point is often
+  // worked with nobody signed on, and a count that restarted at 1 on every tip
+  // would be worse than no count at all.
+  if (!shifts.has(station)) shifts.set(station, { tips: 0, intake_kg: 0, since: Date.now() })
+  const shift = shifts.get(station)
+  shift.tips += 1
+  shift.intake_kg = Math.round((shift.intake_kg + (mass || 0)) * 100) / 100
+  // Floored at a minute: three bins in the first four seconds is a real rate
+  // of 2700/h and a useless thing to put on a screen.
+  const hours = Math.max((Date.now() - shift.since) / 3600000, 1 / 60)
+
+  const answer = {
+    status: 'OK',
+    outcome: mass ? 'tipped' : 'counted',
+    message: mass ? `Tipped ${id}, ${mass} kg` : `Tipped ${id}`,
+    bin: { barcode: id, mass_kg: mass },
+    run: { ...run },
+    session: {
+      tips: shift.tips,
+      intake_kg: shift.intake_kg,
+      duration: new Date((Date.now() - shift.since)).toISOString().substr(11, 8),
+      tips_per_hour: Math.round(shift.tips / hours),
+    },
+  }
+
+  if (newLabel) {
+    answer.label = BIN_PRINTER
+      ? { design: 'BIN', barcode: id, printed: true, detail: '' }
+      : { design: 'BIN', barcode: id, printed: false,
+          detail: 'no printer assigned to this location' }
+  }
+
+  captured.push({ kind: 'intake', bin: id, mass, printed: answer.label?.printed })
+  console.log(`intake  ${station}  ${id}${mass ? '  ' + mass + ' kg' : '  (counted)'}` +
+    (answer.label ? (answer.label.printed ? '  label spooled' : '  LABEL NOT PRINTED') : ''))
+  slow(res, answer)
+})
+
 // What it has been told, for looking at while testing.
 app.get('/api/v1/transact/captured/', (req, res) => res.json({ status: 'OK', captured }))
 
@@ -223,6 +300,7 @@ app.get('/', (req, res) => {
       'POST /api/v1/transact/scan/    {barcode}',
       'POST /api/v1/transact/scale/   {weight, units, barcode}',
       'POST /api/v1/transact/label/   {kind}',
+      'POST /api/v1/transact/intake/  {barcode | new_label, weight}',
       'GET  /api/v1/transact/captured/',
       '',
       'Known cards:',
