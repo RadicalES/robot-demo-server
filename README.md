@@ -116,6 +116,10 @@ sent. [`api/packet.json`](api/packet.json) is the same as machine-readable
 shapes. The dashboard at `/` lists what this server implements, generated from
 the table that implements it — so it cannot claim a command it does not have.
 
+[`api/itpc-light-protocol.md`](api/itpc-light-protocol.md) is separate from the
+Robot API: how a program on an ITPC200 switches its L100 traffic lights, over a
+local USB serial port.
+
 ## Further Development
 We are in the process of adding support for the following:
 * Fuel Dispensing - Prowalco Dispensors
