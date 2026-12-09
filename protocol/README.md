@@ -77,3 +77,12 @@ The protocol itself is documented in [`../api/robot-api.md`](../api/robot-api.md
 with the packet shapes in [`../api/packet.json`](../api/packet.json).
 
 (C) 2020-2026 Radical Electronic Systems - www.radsys.io
+
+## ITPC200 light sample
+
+`ItpcLightProtocol.java` is a sample Java driver for the
+[ITPC200 JMTXML Light Protocol](../api/itpc-light-protocol.md), the protocol
+part only: it builds commands, splits what the port sends into elements, and
+decodes replies and the banner. Serial I/O is left to whichever library you
+use. It is a single file in plain Java 8, with no dependencies, and is not part
+of the server.
